@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+
+{% block title %}SR 처리{% endblock %}
+
+{% block content %}
+  {% set form = form|default({}) %}
+  {% set errors = errors|default({}) %}
+
+  <div class="form-card">
+    <h1 class="page-title">SR 처리</h1>
+    <p class="page-desc">배정된 SR의 처리 내용과 처리완료일자를 등록합니다.</p>
+
+    {% if completed %}
+    <p class="alert-success">처리 완료가 등록되었습니다.</p>
+    {% endif %}
+
+    {% if sr.request_type in ('데이터보정', '시스템개발') %}
+    <div class="suggestion-box">
+      <div class="suggestion-box-header">
+        <span class="suggestion-box-title">{{ '예상 처리공수' if sr.request_type == '시스템개발' else '유사 SR 처리방식 제안' }}</span>
+        <a href="/process/{{ sr.id }}?suggest=1" class="btn btn-secondary btn-sm">{{ '예상 처리공수 보기' if sr.request_type == '시스템개발' else '처리방식 제안 보기' }}</a>
+      </div>
+
+      {% if show_suggestions %}
+        {% if similar_requests %}
+          {% if sr.request_type == '시스템개발' %}
+          <p class="effort-estimate">
+            예상 처리공수
+            <strong>{{ estimated_effort | round(1) if estimated_effort is not none else '-' }}{{ '일' if estimated_effort is not none else '' }}</strong>
+            <span class="effort-estimate-note">(유사 완료 사례 {{ similar_requests | selectattr('1.processing_effort', 'ne', none) | list | length }}건 평균)</span>
+          </p>
+          {% endif %}
+        <div class="suggestion-list">
+          {% for score, cand in similar_requests %}
+          <a href="/detail/{{ cand.id }}" class="suggestion-item" target="_blank" rel="noopener">
+            <div class="suggestion-item-head">
+              <span class="suggestion-item-title">#{{ cand.id }} · {{ cand.title }}</span>
+              <span class="suggestion-score">유사도 {{ (score * 100) | round | int }}%</span>
+            </div>
+            {% if sr.request_type == '시스템개발' %}
+            <p class="suggestion-item-meta">완료일 {{ cand.resolved_date or '-' }} · 담당자 {{ cand.assignee.name if cand.assignee else '-' }} · 처리공수 {{ cand.processing_effort if cand.processing_effort is not none else '-' }}{{ '일' if cand.processing_effort is not none else '' }}</p>
+            {% else %}
+            <p class="suggestion-item-meta">완료일 {{ cand.resolved_date or '-' }} · 담당자 {{ cand.assignee.name if cand.assignee else '-' }}</p>
+            <p class="suggestion-item-content">{{ cand.resolution_content }}</p>
+            {% endif %}
+          </a>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="suggestion-empty">유사한 완료 건을 찾지 못했습니다.</p>
+        {% endif %}
+      {% endif %}
+    </div>
+    {% endif %}
+
+    <form class="sr-form" id="sr-process-form" action="/process/{{ sr.id }}" method="post" novalidate>
+      <div class="form-group">
+        <label for="title">제목</label>
+        <input type="text" id="title" value="{{ sr.title }}" disabled>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="requester_name">요청자</label>
+          <input type="text" id="requester_name"
+            value="{{ sr.requester_id }}{{ ' · ' ~ sr.requester.name if sr.requester else '' }}" disabled>
+        </div>
+        <div class="form-group">
+          <label for="department">요청 부서</label>
+          <input type="text" id="department" value="{{ sr.department or '' }}" disabled>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="request_type">요청 유형</label>
+        <select id="request_type" disabled>
+          <option value="시스템개발" {% if sr.request_type == '시스템개발' %}selected{% endif %}>시스템개발</option>
+          <option value="데이터보정" {% if sr.request_type == '데이터보정' %}selected{% endif %}>데이터보정</option>
+          <option value="데이터추출" {% if sr.request_type == '데이터추출' %}selected{% endif %}>데이터추출</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="priority">우선순위</label>
+        <select id="priority" disabled>
+          <option value="긴급" {% if sr.priority == '긴급' %}selected{% endif %}>긴급</option>
+          <option value="높음" {% if sr.priority == '높음' %}selected{% endif %}>높음</option>
+          <option value="보통" {% if sr.priority == '보통' %}selected{% endif %}>보통</option>
+          <option value="낮음" {% if sr.priority == '낮음' %}selected{% endif %}>낮음</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="hoped_date">희망 완료일</label>
+        <input type="date" id="hoped_date" value="{{ sr.hoped_completion_date or '' }}" disabled>
+      </div>
+
+      <div class="form-group">
+        <label for="description">상세 내용</label>
+        <textarea id="description" rows="6" disabled>{{ sr.description }}</textarea>
+      </div>
+
+      <div class="form-group">
+        <label for="status">상태</label>
+        <input type="text" id="status" value="{{ sr.status }}" disabled>
+      </div>
+
+      <div class="form-group">
+        <label for="resolution_content">처리 내용 <span class="required">*</span></label>
+        <textarea id="resolution_content" name="resolution_content" rows="6"
+          placeholder="처리한 내용, 조치 사항 등을 작성해주세요.">{{ form.get('resolution_content', sr.resolution_content or '') }}</textarea>
+        {% if errors.get('resolution_content') %}<span class="field-error">{{ errors.resolution_content }}</span>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="resolved_date">처리완료일자 <span class="required">*</span></label>
+        <input type="date" id="resolved_date" name="resolved_date"
+          value="{{ form.get('resolved_date', sr.resolved_date or '') }}">
+        {% if errors.get('resolved_date') %}<span class="field-error">{{ errors.resolved_date }}</span>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="processing_effort">처리공수 (일)</label>
+        <input type="number" id="processing_effort" name="processing_effort" step="0.5" min="0"
+          placeholder="예: 1.5"
+          value="{{ form.get('processing_effort', sr.processing_effort if sr.processing_effort is not none else '') }}">
+        {% if errors.get('processing_effort') %}<span class="field-error">{{ errors.processing_effort }}</span>{% endif %}
+      </div>
+
+      <div class="form-actions">
+        <a href="/my-sr" class="btn btn-secondary">목록으로</a>
+        <button type="submit" class="btn btn-primary">처리 완료 등록</button>
+      </div>
+    </form>
+  </div>
+
+  <script>
+    document.getElementById('sr-process-form').addEventListener('submit', function (e) {
+      const fields = ['resolution_content', 'resolved_date'];
+
+      let hasError = false;
+      document.querySelectorAll('.field-error.client').forEach(el => el.remove());
+
+      fields.forEach((id) => {
+        const el = document.getElementById(id);
+        const group = el.closest('.form-group');
+        const value = el.value.trim();
+        if (!value) {
+          hasError = true;
+          el.classList.add('input-error');
+          const msg = document.createElement('span');
+          msg.className = 'field-error client';
+          msg.textContent = '필수입니다';
+          group.appendChild(msg);
+        } else {
+          el.classList.remove('input-error');
+        }
+      });
+
+      if (hasError) e.preventDefault();
+    });
+  </script>
+{% endblock %}

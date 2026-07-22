@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+
+{% block title %}SR 조회{% endblock %}
+
+{% block content %}
+  <div class="list-header">
+    <div>
+      <h1 class="page-title">SR 조회</h1>
+      <p class="page-desc">등록된 SR 요청 건을 조회합니다.</p>
+    </div>
+    <span class="count-badge" id="sr-count-badge">{{ requests|length }}건</span>
+  </div>
+
+  {% if registered %}
+  <p class="alert-success">SR이 등록되었습니다.</p>
+  {% endif %}
+
+  {% if requests %}
+  <label class="filter-checkbox">
+    <input type="checkbox" id="my-requests-only">
+    나의 요청건만 보기
+  </label>
+  {% endif %}
+
+  <div class="list-card">
+    {% if requests %}
+    <div class="table-wrap">
+      <table class="sr-table" id="sr-table">
+        <thead>
+          <tr>
+            <th class="col-resizable" style="width:56px">ID<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:160px">제목<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:100px">요청자<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:90px">요청 부서<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:96px">요청 유형<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:72px">우선순위<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:100px">희망 완료일<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:200px">상세 내용<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:88px">상태<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:80px">처리공수<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:100px">담당자<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:120px">등록일<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:120px">수정일<div class="col-resizer"></div></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sr in requests %}
+          {% set requester_text = sr.requester_id ~ (' · ' ~ sr.requester.name if sr.requester else '') %}
+          {% set assignee_text = (sr.assignee_id ~ (' · ' ~ sr.assignee.name if sr.assignee else '')) if sr.assignee_id else '-' %}
+          <tr class="row-clickable" data-requester-id="{{ sr.requester_id }}" onclick="location.href='/detail/{{ sr.id }}'">
+            <td title="{{ sr.id }}"><span class="cell-text">{{ sr.id }}</span></td>
+            <td title="{{ sr.title }}"><span class="cell-text">{{ sr.title }}</span></td>
+            <td title="{{ requester_text }}"><span class="cell-text">{{ requester_text }}</span></td>
+            <td title="{{ sr.department or '-' }}"><span class="cell-text">{{ sr.department or '-' }}</span></td>
+            <td title="{{ sr.request_type }}"><span class="cell-text">{{ sr.request_type }}</span></td>
+            <td title="{{ sr.priority }}"><span class="cell-text">{{ sr.priority }}</span></td>
+            <td title="{{ sr.hoped_completion_date or '-' }}"><span class="cell-text">{{ sr.hoped_completion_date or '-' }}</span></td>
+            <td title="{{ sr.description }}"><span class="cell-text">{{ sr.description }}</span></td>
+            <td><span class="badge status-{{ sr.status }}">{{ sr.status }}</span></td>
+            <td title="{{ sr.processing_effort if sr.processing_effort is not none else '-' }}"><span class="cell-text">{{ (sr.processing_effort ~ '일') if sr.processing_effort is not none else '-' }}</span></td>
+            <td title="{{ assignee_text }}"><span class="cell-text">{{ assignee_text }}</span></td>
+            <td title="{{ sr.created_at.strftime('%Y-%m-%d %H:%M') if sr.created_at else '-' }}"><span class="cell-text">{{ sr.created_at.strftime('%Y-%m-%d %H:%M') if sr.created_at else '-' }}</span></td>
+            <td title="{{ sr.updated_at.strftime('%Y-%m-%d %H:%M') if sr.updated_at else '-' }}"><span class="cell-text">{{ sr.updated_at.strftime('%Y-%m-%d %H:%M') if sr.updated_at else '-' }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  <p class="table-hint">컬럼 경계선을 드래그하면 너비를 조절할 수 있습니다. 잘린 내용은 마우스를 올리면 전체가 표시됩니다.</p>
+    {% else %}
+    <div class="empty-state">등록된 SR 요청이 없습니다.</div>
+    {% endif %}
+  </div>
+
+  <script>
+    document.querySelectorAll('.col-resizer').forEach((resizer) => {
+      resizer.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const th = resizer.parentElement;
+        const startX = e.pageX;
+        const startWidth = th.offsetWidth;
+
+        const onMove = (ev) => {
+          th.style.width = Math.max(48, startWidth + ev.pageX - startX) + 'px';
+        };
+        const onUp = () => {
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+          document.body.style.cursor = '';
+          document.body.style.userSelect = '';
+        };
+
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
+    });
+
+    const myRequestsCheckbox = document.getElementById('my-requests-only');
+    if (myRequestsCheckbox) {
+      const currentUserId = '{{ current_user.id }}';
+      const rows = document.querySelectorAll('#sr-table tbody tr');
+      const countBadge = document.getElementById('sr-count-badge');
+
+      myRequestsCheckbox.addEventListener('change', () => {
+        let visibleCount = 0;
+        rows.forEach((row) => {
+          const isMine = row.dataset.requesterId === currentUserId;
+          const show = !myRequestsCheckbox.checked || isMine;
+          row.style.display = show ? '' : 'none';
+          if (show) visibleCount += 1;
+        });
+        countBadge.textContent = visibleCount + '건';
+      });
+    }
+  </script>
+{% endblock %}

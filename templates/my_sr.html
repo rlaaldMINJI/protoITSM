@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+
+{% block title %}SR 처리 현황{% endblock %}
+
+{% block content %}
+  {% set total_count = open_requests|length + completed_requests|length %}
+  <div class="list-header">
+    <div>
+      <h1 class="page-title">SR 처리 현황</h1>
+      <p class="page-desc">나에게 배정된 SR 요청 건을 조회하고 처리합니다. 처리 대기 건은 우선순위 → 희망완료일 순으로 정렬됩니다.</p>
+    </div>
+    <span class="count-badge">{{ total_count }}건</span>
+  </div>
+
+  <div class="view-toggle">
+    <a href="/my-sr?view=list" class="view-toggle-btn {% if view != 'calendar' %}active{% endif %}">리스트</a>
+    <a href="/my-sr?view=calendar&amp;year={{ cal_year }}&amp;month={{ cal_month }}" class="view-toggle-btn {% if view == 'calendar' %}active{% endif %}">달력</a>
+  </div>
+
+  {% if view == 'calendar' %}
+  <div class="list-card calendar-card">
+    <div class="calendar-nav">
+      <a href="/my-sr?view=calendar&amp;year={{ prev_year }}&amp;month={{ prev_month }}" class="btn btn-secondary btn-sm">← 이전 달</a>
+      <span class="calendar-title">{{ cal_year }}년 {{ cal_month }}월</span>
+      <a href="/my-sr?view=calendar&amp;year={{ next_year }}&amp;month={{ next_month }}" class="btn btn-secondary btn-sm">다음 달 →</a>
+    </div>
+
+    <div class="calendar-grid calendar-weekdays">
+      {% for wd in ['일', '월', '화', '수', '목', '금', '토'] %}
+      <div class="calendar-weekday">{{ wd }}</div>
+      {% endfor %}
+    </div>
+
+    {% for week in month_weeks %}
+    <div class="calendar-grid">
+      {% for day in week %}
+      <div class="calendar-cell {% if day.month != cal_month %}calendar-cell--muted{% endif %} {% if day == today %}calendar-cell--today{% endif %}">
+        <span class="calendar-day-number">{{ day.day }}</span>
+        {% for entry in (by_date.get(day, []))[:4] %}
+          {% set sr = entry.sr %}
+          {% if entry.kind == 'point' %}
+          <a href="/process/{{ sr.id }}" class="calendar-chip calendar-chip--{{ sr.priority }}" title="{{ sr.title }} ({{ sr.priority }})">{{ sr.title }}</a>
+          {% else %}
+          <a href="/process/{{ sr.id }}" class="calendar-span calendar-chip--{{ sr.priority }} calendar-span--{{ entry.position }}"
+            title="{{ sr.title }} · 예상 처리공수 {{ entry.effort | round(1) }}일 (권장 시작일부터 희망완료일까지 표시)">{% if entry.position in ('start', 'single') %}{{ sr.title }}{% endif %}</a>
+          {% endif %}
+        {% endfor %}
+        {% if by_date.get(day, [])|length > 4 %}
+        <span class="calendar-more">+{{ by_date.get(day, [])|length - 4 }}건 더</span>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+
+    <div class="calendar-legend">
+      <span class="legend-item"><span class="legend-swatch calendar-chip--긴급"></span>긴급</span>
+      <span class="legend-item"><span class="legend-swatch calendar-chip--높음"></span>높음</span>
+      <span class="legend-item"><span class="legend-swatch calendar-chip--보통"></span>보통</span>
+      <span class="legend-item"><span class="legend-swatch calendar-chip--낮음"></span>낮음</span>
+      <span class="legend-item calendar-legend-note">시스템개발 건은 예상 처리공수만큼 희망완료일 이전부터 색상 바로 이어서 표시됩니다.</span>
+    </div>
+  </div>
+
+  {% else %}
+  <div class="list-card">
+    {% if open_requests or completed_requests %}
+    <div class="table-wrap">
+      <table class="sr-table" id="my-sr-table">
+        <thead>
+          <tr>
+            <th class="col-resizable" style="width:48px">순번<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:56px">ID<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:160px">제목<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:100px">요청자<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:90px">요청 부서<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:96px">요청 유형<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:72px">우선순위<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:100px">희망 완료일<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:200px">상세 내용<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:88px">상태<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:100px">처리완료일자<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:80px">처리공수<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:120px">등록일<div class="col-resizer"></div></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sr in open_requests %}
+          {% set requester_text = sr.requester_id ~ (' · ' ~ sr.requester.name if sr.requester else '') %}
+          <tr class="row-clickable" onclick="location.href='/process/{{ sr.id }}'">
+            <td><span class="rank-badge">{{ loop.index }}</span></td>
+            <td title="{{ sr.id }}"><span class="cell-text">{{ sr.id }}</span></td>
+            <td title="{{ sr.title }}"><span class="cell-text">{{ sr.title }}</span></td>
+            <td title="{{ requester_text }}"><span class="cell-text">{{ requester_text }}</span></td>
+            <td title="{{ sr.department or '-' }}"><span class="cell-text">{{ sr.department or '-' }}</span></td>
+            <td title="{{ sr.request_type }}"><span class="cell-text">{{ sr.request_type }}</span></td>
+            <td title="{{ sr.priority }}"><span class="cell-text">{{ sr.priority }}</span></td>
+            <td title="{{ sr.hoped_completion_date or '-' }}"><span class="cell-text">{{ sr.hoped_completion_date or '-' }}</span></td>
+            <td title="{{ sr.description }}"><span class="cell-text">{{ sr.description }}</span></td>
+            <td><span class="badge status-{{ sr.status }}">{{ sr.status }}</span></td>
+            <td title="{{ sr.resolved_date or '-' }}"><span class="cell-text">{{ sr.resolved_date or '-' }}</span></td>
+            <td title="{{ sr.processing_effort if sr.processing_effort is not none else '-' }}"><span class="cell-text">{{ (sr.processing_effort ~ '일') if sr.processing_effort is not none else '-' }}</span></td>
+            <td title="{{ sr.created_at.strftime('%Y-%m-%d %H:%M') if sr.created_at else '-' }}"><span class="cell-text">{{ sr.created_at.strftime('%Y-%m-%d %H:%M') if sr.created_at else '-' }}</span></td>
+          </tr>
+          {% endfor %}
+          {% for sr in completed_requests %}
+          {% set requester_text = sr.requester_id ~ (' · ' ~ sr.requester.name if sr.requester else '') %}
+          <tr class="row-clickable" onclick="location.href='/process/{{ sr.id }}'">
+            <td><span class="rank-badge rank-badge--done">완료</span></td>
+            <td title="{{ sr.id }}"><span class="cell-text">{{ sr.id }}</span></td>
+            <td title="{{ sr.title }}"><span class="cell-text">{{ sr.title }}</span></td>
+            <td title="{{ requester_text }}"><span class="cell-text">{{ requester_text }}</span></td>
+            <td title="{{ sr.department or '-' }}"><span class="cell-text">{{ sr.department or '-' }}</span></td>
+            <td title="{{ sr.request_type }}"><span class="cell-text">{{ sr.request_type }}</span></td>
+            <td title="{{ sr.priority }}"><span class="cell-text">{{ sr.priority }}</span></td>
+            <td title="{{ sr.hoped_completion_date or '-' }}"><span class="cell-text">{{ sr.hoped_completion_date or '-' }}</span></td>
+            <td title="{{ sr.description }}"><span class="cell-text">{{ sr.description }}</span></td>
+            <td><span class="badge status-{{ sr.status }}">{{ sr.status }}</span></td>
+            <td title="{{ sr.resolved_date or '-' }}"><span class="cell-text">{{ sr.resolved_date or '-' }}</span></td>
+            <td title="{{ sr.processing_effort if sr.processing_effort is not none else '-' }}"><span class="cell-text">{{ (sr.processing_effort ~ '일') if sr.processing_effort is not none else '-' }}</span></td>
+            <td title="{{ sr.created_at.strftime('%Y-%m-%d %H:%M') if sr.created_at else '-' }}"><span class="cell-text">{{ sr.created_at.strftime('%Y-%m-%d %H:%M') if sr.created_at else '-' }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  <p class="table-hint">순번은 우선순위(긴급→낮음) → 희망완료일이 임박한 순으로 매겨집니다. 행을 클릭하면 처리 내용을 등록할 수 있습니다.</p>
+    {% else %}
+    <div class="empty-state">배정된 SR 요청이 없습니다.</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <script>
+    document.querySelectorAll('.col-resizer').forEach((resizer) => {
+      resizer.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const th = resizer.parentElement;
+        const startX = e.pageX;
+        const startWidth = th.offsetWidth;
+
+        const onMove = (ev) => {
+          th.style.width = Math.max(48, startWidth + ev.pageX - startX) + 'px';
+        };
+        const onUp = () => {
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+          document.body.style.cursor = '';
+          document.body.style.userSelect = '';
+        };
+
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
+    });
+  </script>
+{% endblock %}

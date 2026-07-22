@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}SR 상세{% endblock %}
+
+{% block content %}
+  <div class="form-card">
+    <h1 class="page-title">SR 상세</h1>
+    <p class="page-desc">등록된 SR 요청의 상세 내용입니다. (담당자만 지정 가능)</p>
+
+    {% if assigned %}
+    <p class="alert-success">담당자가 지정되었습니다.</p>
+    {% endif %}
+
+    <form class="sr-form" id="sr-detail-form" action="/detail/{{ sr.id }}/assign" method="post">
+      <div class="form-group">
+        <label for="title">제목</label>
+        <input type="text" id="title" value="{{ sr.title }}" disabled>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="requester_name">요청자</label>
+          <input type="text" id="requester_name"
+            value="{{ sr.requester_id }}{{ ' · ' ~ sr.requester.name if sr.requester else '' }}" disabled>
+        </div>
+        <div class="form-group">
+          <label for="department">요청 부서</label>
+          <input type="text" id="department" value="{{ sr.department or '' }}" disabled>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="request_type">요청 유형</label>
+        <select id="request_type" disabled>
+          <option value="시스템개발" {% if sr.request_type == '시스템개발' %}selected{% endif %}>시스템개발</option>
+          <option value="데이터보정" {% if sr.request_type == '데이터보정' %}selected{% endif %}>데이터보정</option>
+          <option value="데이터추출" {% if sr.request_type == '데이터추출' %}selected{% endif %}>데이터추출</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="priority">우선순위</label>
+        <select id="priority" disabled>
+          <option value="긴급" {% if sr.priority == '긴급' %}selected{% endif %}>긴급</option>
+          <option value="높음" {% if sr.priority == '높음' %}selected{% endif %}>높음</option>
+          <option value="보통" {% if sr.priority == '보통' %}selected{% endif %}>보통</option>
+          <option value="낮음" {% if sr.priority == '낮음' %}selected{% endif %}>낮음</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="hoped_date">희망 완료일</label>
+        <input type="date" id="hoped_date" value="{{ sr.hoped_completion_date or '' }}" disabled>
+      </div>
+
+      <div class="form-group">
+        <label for="description">상세 내용</label>
+        <textarea id="description" rows="6" disabled>{{ sr.description }}</textarea>
+      </div>
+
+      <div class="form-group">
+        <label for="assignee_id">담당자</label>
+        <select id="assignee_id" name="assignee_id">
+          <option value="">미지정</option>
+          {% for u in assignable_users %}
+          <option value="{{ u.id }}" {% if sr.assignee_id == u.id %}selected{% endif %}>{{ u.id }} · {{ u.name }} ({{ u.department or '-' }})</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      {% if sr.resolution_content %}
+      <div class="form-group">
+        <label for="resolution_content">처리 내용</label>
+        <textarea id="resolution_content" rows="4" disabled>{{ sr.resolution_content }}</textarea>
+      </div>
+      <div class="form-group">
+        <label for="resolved_date">처리완료일자</label>
+        <input type="date" id="resolved_date" value="{{ sr.resolved_date or '' }}" disabled>
+      </div>
+      {% endif %}
+
+      <div class="form-actions">
+        <a href="/list" class="btn btn-secondary">목록으로</a>
+        <button type="submit" class="btn btn-primary">저장</button>
+      </div>
+    </form>
+  </div>
+{% endblock %}

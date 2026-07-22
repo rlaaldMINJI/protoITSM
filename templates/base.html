@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}ITSM{% endblock %}</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">ITSM</div>
+      <div class="user-info">{{ current_user.name }}님</div>
+      <nav class="nav">
+        <a href="/register" class="nav-item {% if active_menu == 'register' %}active{% endif %}">
+          SR 등록
+        </a>
+        <a href="/list" class="nav-item {% if active_menu == 'list' %}active{% endif %}">
+          SR 조회
+        </a>
+        {% if active_menu == 'detail' %}
+        <a href="{{ request.url.path }}" class="nav-item active">
+          SR 상세
+        </a>
+        {% else %}
+        <span class="nav-item nav-item-disabled">SR 상세</span>
+        {% endif %}
+        {% if current_user.role != 'requester' %}
+        <a href="/my-sr" class="nav-item {% if active_menu == 'my_sr' %}active{% endif %}">
+          SR 처리 현황
+        </a>
+        <a href="/stats" class="nav-item {% if active_menu == 'stats' %}active{% endif %}">
+          SR 통계
+        </a>
+        {% endif %}
+        <a href="/logout" class="nav-item">로그아웃</a>
+      </nav>
+    </aside>
+
+    <main class="content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

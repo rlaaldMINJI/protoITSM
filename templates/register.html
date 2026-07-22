@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block title %}SR 등록{% endblock %}
+
+{% block content %}
+  {% set form = form|default({}) %}
+  {% set errors = errors|default({}) %}
+
+  <div class="form-card">
+    <h1 class="page-title">SR 등록</h1>
+    <p class="page-desc">새로운 서비스 요청(개발/데이터보정 등)을 등록합니다.</p>
+
+    <form class="sr-form" id="sr-form" action="/register" method="post" novalidate>
+      <div class="form-group">
+        <label for="title">제목 <span class="required">*</span></label>
+        <input type="text" id="title" name="title" value="{{ form.get('title', '') }}"
+          placeholder="예: 로그인 화면 오류 수정 요청">
+        {% if errors.get('title') %}<span class="field-error">{{ errors.title }}</span>{% endif %}
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="requester_name">요청자 <span class="required">*</span></label>
+          <input type="text" id="requester_name" value="{{ current_user.name }}" readonly class="readonly-input">
+          <input type="hidden" name="requester_id" value="{{ current_user.id }}">
+        </div>
+        <div class="form-group">
+          <label for="department">요청 부서 <span class="required">*</span></label>
+          <input type="text" id="department" name="department" value="{{ form.get('department', '') }}"
+            placeholder="예: 영업2팀">
+          {% if errors.get('department') %}<span class="field-error">{{ errors.department }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="request_type">요청 유형 <span class="required">*</span></label>
+        <select id="request_type" name="request_type">
+          <option value="">선택하세요</option>
+          <option value="시스템개발" {% if form.get('request_type') == '시스템개발' %}selected{% endif %}>시스템개발</option>
+          <option value="데이터보정" {% if form.get('request_type') == '데이터보정' %}selected{% endif %}>데이터보정</option>
+          <option value="데이터추출" {% if form.get('request_type') == '데이터추출' %}selected{% endif %}>데이터추출</option>
+        </select>
+        {% if errors.get('request_type') %}<span class="field-error">{{ errors.request_type }}</span>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="priority">우선순위 <span class="required">*</span></label>
+        <select id="priority" name="priority">
+          <option value="">선택하세요</option>
+          <option value="긴급" {% if form.get('priority') == '긴급' %}selected{% endif %}>긴급</option>
+          <option value="높음" {% if form.get('priority') == '높음' %}selected{% endif %}>높음</option>
+          <option value="보통" {% if form.get('priority') == '보통' %}selected{% endif %}>보통</option>
+          <option value="낮음" {% if form.get('priority') == '낮음' %}selected{% endif %}>낮음</option>
+        </select>
+        {% if errors.get('priority') %}<span class="field-error">{{ errors.priority }}</span>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="hoped_date">희망 완료일 <span class="required">*</span></label>
+        <input type="date" id="hoped_date" name="hoped_date" value="{{ form.get('hoped_date', '') }}">
+        {% if errors.get('hoped_date') %}<span class="field-error">{{ errors.hoped_date }}</span>{% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="description">상세 내용 <span class="required">*</span></label>
+        <textarea id="description" name="description" rows="6"
+          placeholder="요청 배경, 재현 방법, 기대 결과 등을 구체적으로 작성해주세요.">{{ form.get('description', '') }}</textarea>
+        {% if errors.get('description') %}<span class="field-error">{{ errors.description }}</span>{% endif %}
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">등록</button>
+      </div>
+    </form>
+  </div>
+
+  <script>
+    document.getElementById('sr-form').addEventListener('submit', function (e) {
+      const fields = ['title', 'department', 'request_type', 'priority', 'hoped_date', 'description'];
+
+      let hasError = false;
+      document.querySelectorAll('.field-error.client').forEach(el => el.remove());
+
+      fields.forEach((id) => {
+        const el = document.getElementById(id);
+        const group = el.closest('.form-group');
+        const value = el.value.trim();
+        if (!value) {
+          hasError = true;
+          el.classList.add('input-error');
+          const msg = document.createElement('span');
+          msg.className = 'field-error client';
+          msg.textContent = '필수입니다';
+          group.appendChild(msg);
+        } else {
+          el.classList.remove('input-error');
+        }
+      });
+
+      if (hasError) e.preventDefault();
+    });
+  </script>
+{% endblock %}

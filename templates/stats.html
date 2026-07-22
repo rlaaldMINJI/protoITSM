@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+
+{% block title %}SR 통계{% endblock %}
+
+{% block content %}
+  {% set rate_tooltip = '처리율 = 완료건수 ÷ 배정건수 × 100\n담당자에게 배정된 SR 중 처리완료(completed) 상태인 건의 비율입니다.' %}
+  {% set delay_tooltip = '지연율 = 지연건수 ÷ 배정건수 × 100\n지연건수 = ① 완료건 중 처리완료일자가 희망완료일보다 늦은 건 + ② 미완료건 중 오늘이 희망완료일을 지난 건' %}
+
+  <div class="list-header">
+    <div>
+      <h1 class="page-title">SR 통계</h1>
+      <p class="page-desc">담당자별 처리율과 지연율을 확인합니다. (지연 = 완료건 중 희망완료일 초과 + 진행중인 건 중 희망완료일이 오늘보다 이전인 건)</p>
+    </div>
+  </div>
+
+  <div class="stat-kpi-row">
+    <div class="stat-tile">
+      <span class="stat-tile-label">전체 배정건수</span>
+      <span class="stat-tile-value">{{ overall.total }}</span>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-tile-label tooltip-label" title="{{ rate_tooltip }}">전체 처리율</span>
+      <span class="stat-tile-value">{{ overall.completion_rate | round | int }}%</span>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-tile-label tooltip-label" title="{{ delay_tooltip }}">전체 지연율</span>
+      <span class="stat-tile-value stat-tile-value--{{ 'critical' if overall.delay_rate >= 30 else ('warning' if overall.delay_rate >= 10 else 'good') }}">{{ overall.delay_rate | round | int }}%</span>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-tile-label">평균 처리소요일</span>
+      <span class="stat-tile-value">{{ overall.avg_days | round(1) if overall.avg_days is not none else '-' }}{{ '일' if overall.avg_days is not none else '' }}</span>
+    </div>
+  </div>
+
+  <div class="list-card">
+    {% if rows %}
+    <div class="table-wrap">
+      <table class="stats-table">
+        <thead>
+          <tr>
+            <th>담당자</th>
+            <th>배정건수</th>
+            <th>완료</th>
+            <th>진행중</th>
+            <th class="tooltip-label" title="{{ rate_tooltip }}">처리율</th>
+            <th>지연건수</th>
+            <th class="tooltip-label" title="{{ delay_tooltip }}">지연율</th>
+            <th>평균 처리소요일</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          {% set delay_level = 'critical' if row.delay_rate >= 30 else ('warning' if row.delay_rate >= 10 else 'good') %}
+          <tr>
+            <td>{{ row.user.id }} · {{ row.user.name }}</td>
+            <td>{{ row.total }}</td>
+            <td>{{ row.completed }}</td>
+            <td>{{ row.in_progress }}</td>
+            <td>
+              <div class="meter" title="{{ rate_tooltip }}">
+                <div class="meter-track">
+                  <div class="meter-fill meter-fill--rate" style="width:{{ row.completion_rate }}%"></div>
+                </div>
+                <span class="meter-value">{{ row.completion_rate | round | int }}%</span>
+              </div>
+            </td>
+            <td>{{ row.delayed }}</td>
+            <td>
+              <div class="meter" title="{{ delay_tooltip }}">
+                <div class="meter-track">
+                  <div class="meter-fill meter-fill--{{ delay_level }}" style="width:{{ row.delay_rate }}%"></div>
+                </div>
+                <span class="meter-value">{{ row.delay_rate | round | int }}%</span>
+              </div>
+            </td>
+            <td>{{ row.avg_days | round(1) if row.avg_days is not none else '-' }}{{ '일' if row.avg_days is not none else '' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">담당자로 지정 가능한 사용자가 없습니다.</div>
+    {% endif %}
+  </div>
+{% endblock %}
