@@ -81,6 +81,9 @@
 
       <div class="form-actions">
         <a href="/list" class="btn btn-secondary">목록으로</a>
+        {% if current_user.role != 'requester' and sr.assignee_id == current_user.id %}
+        <a href="/process/{{ sr.id }}" class="btn btn-secondary">SR 처리</a>
+        {% endif %}
         <button type="submit" class="btn btn-primary">저장</button>
       </div>
     </form>

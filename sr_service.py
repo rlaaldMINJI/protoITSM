@@ -33,6 +33,15 @@ def find_requester_by_id(db: Session, user_id: int) -> User | None:
     return db.query(User).filter(User.id == user_id).first()
 
 
+def _sync_sr_vector(sr: ServiceRequest) -> None:
+    try:
+        from vector_store import service_request_to_row, upsert_service_requests
+
+        upsert_service_requests([service_request_to_row(sr)])
+    except Exception:
+        pass
+
+
 def create_service_request(db: Session, form: dict[str, str], requester: User) -> ServiceRequest:
     sr = ServiceRequest(
         title=form["title"].strip(),
@@ -57,6 +66,7 @@ def create_service_request(db: Session, form: dict[str, str], requester: User) -
     db.add(log)
     db.commit()
     db.refresh(sr)
+    _sync_sr_vector(sr)
     return sr
 
 
@@ -67,6 +77,220 @@ def list_service_requests(db: Session) -> list[ServiceRequest]:
         .order_by(ServiceRequest.created_at.desc())
         .all()
     )
+
+
+def _matches_structured_filters(sr: ServiceRequest, filters: dict) -> bool:
+    sr_id = filters.get("sr_id")
+    if sr_id is not None and sr.id != int(sr_id):
+        return False
+
+    priority = filters.get("priority")
+    if priority and sr.priority != priority:
+        return False
+
+    request_type = filters.get("request_type")
+    if request_type and sr.request_type != request_type:
+        return False
+
+    status = filters.get("status")
+    if status and sr.status != status:
+        return False
+
+    department = filters.get("department")
+    if department and department not in (sr.department or ""):
+        return False
+
+    requester_name = filters.get("requester_name")
+    if requester_name:
+        name = sr.requester.name if sr.requester else ""
+        if requester_name not in name:
+            return False
+
+    assignee_name = filters.get("assignee_name")
+    if assignee_name:
+        name = sr.assignee.name if sr.assignee else ""
+        if assignee_name not in name:
+            return False
+
+    date_from = filters.get("date_from")
+    date_to = filters.get("date_to")
+    if date_from or date_to:
+        created = sr.created_at.date() if sr.created_at else None
+        if not created:
+            return False
+        if date_from and created < date.fromisoformat(date_from):
+            return False
+        if date_to and created > date.fromisoformat(date_to):
+            return False
+
+    hoped_from = filters.get("hoped_date_from")
+    hoped_to = filters.get("hoped_date_to")
+    if hoped_from or hoped_to:
+        hoped = sr.hoped_completion_date
+        if not hoped:
+            return False
+        if hoped_from and hoped < date.fromisoformat(hoped_from):
+            return False
+        if hoped_to and hoped > date.fromisoformat(hoped_to):
+            return False
+
+    effort_min = filters.get("processing_effort_min")
+    effort_max = filters.get("processing_effort_max")
+    if effort_min is not None or effort_max is not None:
+        if sr.processing_effort is None:
+            return False
+        if effort_min is not None and sr.processing_effort < float(effort_min):
+            return False
+        if effort_max is not None and sr.processing_effort > float(effort_max):
+            return False
+
+    return True
+
+
+def _filter_only_results(
+    db: Session, filters: dict, limit: int
+) -> list[tuple[float, ServiceRequest, dict]]:
+    """구조화 조건만으로 DB에서 조회 (유사도 점수 1.0)."""
+    q = db.query(ServiceRequest).options(
+        joinedload(ServiceRequest.requester),
+        joinedload(ServiceRequest.assignee),
+    )
+    if filters.get("sr_id") is not None:
+        q = q.filter(ServiceRequest.id == int(filters["sr_id"]))
+    if filters.get("priority"):
+        q = q.filter(ServiceRequest.priority == filters["priority"])
+    if filters.get("request_type"):
+        q = q.filter(ServiceRequest.request_type == filters["request_type"])
+    if filters.get("status"):
+        q = q.filter(ServiceRequest.status == filters["status"])
+    if filters.get("department"):
+        q = q.filter(ServiceRequest.department.contains(filters["department"]))
+    if filters.get("date_from"):
+        q = q.filter(ServiceRequest.created_at >= date.fromisoformat(filters["date_from"]))
+    if filters.get("date_to"):
+        # 해당 일자 포함
+        end = date.fromisoformat(filters["date_to"])
+        q = q.filter(ServiceRequest.created_at < end + timedelta(days=1))
+    if filters.get("hoped_date_from"):
+        q = q.filter(
+            ServiceRequest.hoped_completion_date >= date.fromisoformat(filters["hoped_date_from"])
+        )
+    if filters.get("hoped_date_to"):
+        q = q.filter(
+            ServiceRequest.hoped_completion_date <= date.fromisoformat(filters["hoped_date_to"])
+        )
+    if filters.get("processing_effort_min") is not None:
+        q = q.filter(ServiceRequest.processing_effort >= float(filters["processing_effort_min"]))
+    if filters.get("processing_effort_max") is not None:
+        q = q.filter(ServiceRequest.processing_effort <= float(filters["processing_effort_max"]))
+
+    rows = q.order_by(ServiceRequest.created_at.desc()).all()
+    scored: list[tuple[float, ServiceRequest, dict]] = []
+    for sr in rows:
+        # requester/assignee 이름은 SQL에서 간단히 처리하기 어려워 후필터
+        if not _matches_structured_filters(sr, filters):
+            continue
+        scored.append((1.0, sr, {}))
+        if len(scored) >= limit:
+            break
+    return scored
+
+
+def search_service_requests_by_text(
+    db: Session, query: str, limit: int = 20, min_score: float = 0.01
+) -> tuple[list[tuple[float, ServiceRequest, dict]], dict]:
+    """조회 화면용 검색.
+
+    자연어 → 필드 조건 + 잔여 키워드로 분석한 뒤,
+    - 조건만 있으면 DB 필터 조회
+    - 키워드가 있으면 Qdrant 문서 유사도 검색 후 필드 조건으로 재필터
+    """
+    query = (query or "").strip()
+    if not query:
+        return [], {}
+
+    try:
+        from query_understanding import has_structured_filters, parse_search_query
+
+        filters = parse_search_query(query)
+    except Exception:
+        from query_understanding import has_structured_filters
+
+        filters = {
+            "sr_id": None,
+            "request_type": None,
+            "priority": None,
+            "status": None,
+            "department": None,
+            "requester_name": None,
+            "assignee_name": None,
+            "date_from": None,
+            "date_to": None,
+            "hoped_date_from": None,
+            "hoped_date_to": None,
+            "processing_effort_min": None,
+            "processing_effort_max": None,
+            "keywords": query,
+        }
+
+    keywords = (filters.get("keywords") or "").strip()
+    structured = has_structured_filters(filters)
+
+    # ID 지정 또는 필드 조건만 있는 질의 → DB 정확 필터
+    if structured and not keywords:
+        return _filter_only_results(db, filters, limit), filters
+
+    semantic_query = keywords or query
+
+    try:
+        from vector_store import search_similar_srs
+
+        hits = search_similar_srs(
+            semantic_query,
+            request_type=filters.get("request_type"),
+            status=filters.get("status"),
+            exclude_id=None,
+            limit=max(limit * 3, 60),
+        )
+        scored: list[tuple[float, ServiceRequest, dict]] = []
+        for hit in hits:
+            if hit["score"] < min_score:
+                continue
+            cand = (
+                db.query(ServiceRequest)
+                .options(
+                    joinedload(ServiceRequest.requester),
+                    joinedload(ServiceRequest.assignee),
+                )
+                .filter(ServiceRequest.id == hit["sr_id"])
+                .first()
+            )
+            if cand and _matches_structured_filters(cand, filters):
+                scored.append((hit["score"], cand, {}))
+            if len(scored) >= limit:
+                break
+
+        # 벡터 결과가 비었는데 구조 조건이 있으면 DB 필터로 폴백
+        if not scored and structured:
+            return _filter_only_results(db, filters, limit), filters
+        return scored, filters
+    except Exception:
+        from vector_store import build_document_text, service_request_to_row
+
+        candidates = list_service_requests(db)
+        scored = []
+        for c in candidates:
+            if not _matches_structured_filters(c, filters):
+                continue
+            if structured and not keywords:
+                scored.append((1.0, c, {}))
+                continue
+            document = build_document_text(service_request_to_row(c))
+            score = SequenceMatcher(None, semantic_query, document).ratio()
+            if score >= min_score:
+                scored.append((score, c, {}))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return scored[:limit], filters
 
 
 def get_service_request(db: Session, sr_id: int) -> ServiceRequest | None:
@@ -105,6 +329,10 @@ def assign_service_request(
     db.add(log)
     db.commit()
     db.refresh(sr)
+    # 담당자 관계 로드 후 문서 벡터 갱신
+    _ = sr.requester
+    _ = sr.assignee
+    _sync_sr_vector(sr)
     return sr
 
 
@@ -187,12 +415,47 @@ def complete_service_request(
     db.add(log)
     db.commit()
     db.refresh(sr)
+    _sync_sr_vector(sr)
     return sr
 
 
 def find_similar_resolved_requests(
     db: Session, sr: ServiceRequest, limit: int = 3
 ) -> list[tuple[float, ServiceRequest]]:
+    """완료된 유사 SR 검색. Qdrant 벡터 검색을 우선 사용하고, 실패 시 문자열 유사도로 폴백."""
+    from vector_store import build_document_text, service_request_to_row
+
+    target_text = build_document_text(service_request_to_row(sr))
+
+    try:
+        from vector_store import search_similar_srs
+
+        hits = search_similar_srs(
+            target_text,
+            request_type=sr.request_type,
+            status="completed",
+            exclude_id=sr.id,
+            limit=limit,
+        )
+        if hits:
+            scored: list[tuple[float, ServiceRequest]] = []
+            for hit in hits:
+                cand = (
+                    db.query(ServiceRequest)
+                    .options(
+                        joinedload(ServiceRequest.requester),
+                        joinedload(ServiceRequest.assignee),
+                    )
+                    .filter(ServiceRequest.id == hit["sr_id"])
+                    .first()
+                )
+                if cand and cand.resolution_content:
+                    scored.append((hit["score"], cand))
+            if scored:
+                return scored
+    except Exception:
+        pass
+
     candidates = (
         db.query(ServiceRequest)
         .options(joinedload(ServiceRequest.requester), joinedload(ServiceRequest.assignee))
@@ -204,10 +467,13 @@ def find_similar_resolved_requests(
         )
         .all()
     )
-
-    target_text = f"{sr.title}\n{sr.description}"
     scored = [
-        (SequenceMatcher(None, target_text, f"{c.title}\n{c.description}").ratio(), c)
+        (
+            SequenceMatcher(
+                None, target_text, build_document_text(service_request_to_row(c))
+            ).ratio(),
+            c,
+        )
         for c in candidates
     ]
     scored.sort(key=lambda pair: pair[0], reverse=True)

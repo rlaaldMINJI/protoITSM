@@ -15,6 +15,50 @@
   <p class="alert-success">SR이 등록되었습니다.</p>
   {% endif %}
 
+  <form class="vector-search-form" action="/list" method="get">
+    <label class="vector-search-label" for="q">유사도 검색</label>
+    <div class="vector-search-row">
+      <input
+        type="text"
+        id="q"
+        name="q"
+        value="{{ search_query or '' }}"
+        placeholder="예: 우선순위 긴급, ID 73, 영업1팀 대시보드"
+        autocomplete="off"
+      >
+      <button type="submit" class="btn btn-primary">검색</button>
+      {% if search_query %}
+      <a href="/list" class="btn btn-secondary">초기화</a>
+      {% endif %}
+    </div>
+    {% if search_query %}
+    {% set status_labels = {'registered': '등록', 'assigned': '담당자지정', 'in_progress': '처리중', 'completed': '완료'} %}
+    <p class="vector-search-hint">
+      "{{ search_query }}" 기준 —
+      {% if detected_filters and not (detected_filters.keywords or '')|trim and (detected_filters.sr_id or detected_filters.request_type or detected_filters.priority or detected_filters.status or detected_filters.department or detected_filters.requester_name or detected_filters.assignee_name or detected_filters.date_from or detected_filters.date_to or detected_filters.hoped_date_from or detected_filters.hoped_date_to or detected_filters.processing_effort_min is not none) %}
+      필드 조건으로 조회했습니다.
+      {% else %}
+      필드 조건 + 문서 유사도 검색 결과입니다. (1% 이상)
+      {% endif %}
+      {% if detected_filters and (detected_filters.sr_id or detected_filters.request_type or detected_filters.priority or detected_filters.status or detected_filters.department or detected_filters.requester_name or detected_filters.assignee_name or detected_filters.date_from or detected_filters.date_to or detected_filters.hoped_date_from or detected_filters.hoped_date_to or detected_filters.processing_effort_min is not none or detected_filters.keywords) %}
+      <br>
+      감지된 조건:
+      {% if detected_filters.sr_id %}<span class="filter-chip">ID {{ detected_filters.sr_id }}</span>{% endif %}
+      {% if detected_filters.request_type %}<span class="filter-chip">유형 {{ detected_filters.request_type }}</span>{% endif %}
+      {% if detected_filters.priority %}<span class="filter-chip">우선순위 {{ detected_filters.priority }}</span>{% endif %}
+      {% if detected_filters.status %}<span class="filter-chip">상태 {{ status_labels.get(detected_filters.status, detected_filters.status) }}</span>{% endif %}
+      {% if detected_filters.department %}<span class="filter-chip">부서 {{ detected_filters.department }}</span>{% endif %}
+      {% if detected_filters.requester_name %}<span class="filter-chip">요청자 {{ detected_filters.requester_name }}</span>{% endif %}
+      {% if detected_filters.assignee_name %}<span class="filter-chip">담당자 {{ detected_filters.assignee_name }}</span>{% endif %}
+      {% if detected_filters.date_from or detected_filters.date_to %}<span class="filter-chip">등록일 {{ detected_filters.date_from or '' }} ~ {{ detected_filters.date_to or '' }}</span>{% endif %}
+      {% if detected_filters.hoped_date_from or detected_filters.hoped_date_to %}<span class="filter-chip">희망완료일 {{ detected_filters.hoped_date_from or '' }} ~ {{ detected_filters.hoped_date_to or '' }}</span>{% endif %}
+      {% if detected_filters.processing_effort_min is not none or detected_filters.processing_effort_max is not none %}<span class="filter-chip">처리공수 {{ detected_filters.processing_effort_min if detected_filters.processing_effort_min is not none else '' }}~{{ detected_filters.processing_effort_max if detected_filters.processing_effort_max is not none else '' }}일</span>{% endif %}
+      {% if detected_filters.keywords %}<span class="filter-chip">키워드 {{ detected_filters.keywords }}</span>{% endif %}
+      {% endif %}
+    </p>
+    {% endif %}
+  </form>
+
   {% if requests %}
   <label class="filter-checkbox">
     <input type="checkbox" id="my-requests-only">
@@ -28,14 +72,17 @@
       <table class="sr-table" id="sr-table">
         <thead>
           <tr>
+            {% if search_query %}
+            <th class="col-resizable" style="width:64px">유사도%<div class="col-resizer"></div></th>
+            {% endif %}
             <th class="col-resizable" style="width:56px">ID<div class="col-resizer"></div></th>
-            <th class="col-resizable" style="width:160px">제목<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:280px">제목<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:100px">요청자<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:90px">요청 부서<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:96px">요청 유형<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:72px">우선순위<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:100px">희망 완료일<div class="col-resizer"></div></th>
-            <th class="col-resizable" style="width:200px">상세 내용<div class="col-resizer"></div></th>
+            <th class="col-resizable" style="width:220px">상세 내용<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:88px">상태<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:80px">처리공수<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:100px">담당자<div class="col-resizer"></div></th>
@@ -48,6 +95,11 @@
           {% set requester_text = sr.requester_id ~ (' · ' ~ sr.requester.name if sr.requester else '') %}
           {% set assignee_text = (sr.assignee_id ~ (' · ' ~ sr.assignee.name if sr.assignee else '')) if sr.assignee_id else '-' %}
           <tr class="row-clickable" data-requester-id="{{ sr.requester_id }}" onclick="location.href='/detail/{{ sr.id }}'">
+            {% if search_query %}
+            <td title="유사도 {{ '%.1f'|format((similarity_scores.get(sr.id, 0) * 100)) }}%">
+              <span class="cell-text score-text">{{ '%.0f'|format((similarity_scores.get(sr.id, 0) * 100)) }}%</span>
+            </td>
+            {% endif %}
             <td title="{{ sr.id }}"><span class="cell-text">{{ sr.id }}</span></td>
             <td title="{{ sr.title }}"><span class="cell-text">{{ sr.title }}</span></td>
             <td title="{{ requester_text }}"><span class="cell-text">{{ requester_text }}</span></td>
@@ -66,36 +118,98 @@
         </tbody>
       </table>
     </div>
-  <p class="table-hint">컬럼 경계선을 드래그하면 너비를 조절할 수 있습니다. 잘린 내용은 마우스를 올리면 전체가 표시됩니다.</p>
+  <p class="table-hint">행을 클릭하면 SR 상세로 이동합니다. 컬럼 경계선을 드래그하면 너비를 조절할 수 있습니다.</p>
     {% else %}
-    <div class="empty-state">등록된 SR 요청이 없습니다.</div>
+    <div class="empty-state">
+      {% if search_query %}
+      관련성 있는 검색 결과가 없습니다.
+      {% else %}
+      등록된 SR 요청이 없습니다.
+      {% endif %}
+    </div>
     {% endif %}
   </div>
 
+  <section class="sample-queries" aria-label="유사도 검색 샘플 질의">
+    <h2 class="sample-queries-title">검색 질문 샘플</h2>
+    <p class="sample-queries-desc">클릭하면 검색어가 복사됩니다. 검색창에 붙여넣어 바로 테스트할 수 있습니다.</p>
+    <ul class="sample-queries-list">
+      {% for q in [
+        '우선순위 긴급인 데이터만 조회해줘',
+        'ID 117',
+        '영업1팀 대시보드',
+        '담당자 박개발 주소 보정',
+        '데이터추출 처리공수 0.5일',
+        '상태 등록인 건만',
+        'SSO 로그인',
+        '영업2팀 방문 이력',
+        '요청자 김요청 조직코드',
+        '우선순위 낮음 푸시 알림'
+      ] %}
+      <li>
+        <button type="button" class="sample-query-btn" data-query="{{ q }}">{{ q }}</button>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="sample-copy-toast" id="sample-copy-toast" hidden>복사되었습니다</p>
+  </section>
+
   <script>
-    document.querySelectorAll('.col-resizer').forEach((resizer) => {
-      resizer.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        const th = resizer.parentElement;
-        const startX = e.pageX;
-        const startWidth = th.offsetWidth;
+    (function () {
+      const table = document.getElementById('sr-table');
+      if (!table) return;
 
-        const onMove = (ev) => {
-          th.style.width = Math.max(48, startWidth + ev.pageX - startX) + 'px';
-        };
-        const onUp = () => {
-          document.removeEventListener('mousemove', onMove);
-          document.removeEventListener('mouseup', onUp);
-          document.body.style.cursor = '';
-          document.body.style.userSelect = '';
-        };
+      const syncTableWidth = () => {
+        let total = 0;
+        table.querySelectorAll('thead th').forEach((th) => {
+          total += th.getBoundingClientRect().width;
+        });
+        const minWidth = Math.max(table.parentElement.clientWidth, Math.ceil(total));
+        table.style.width = minWidth + 'px';
+        table.style.minWidth = minWidth + 'px';
+      };
 
-        document.body.style.cursor = 'col-resize';
-        document.body.style.userSelect = 'none';
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
+      table.querySelectorAll('.col-resizer').forEach((resizer) => {
+        resizer.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+
+          const th = resizer.parentElement;
+          const startX = e.pageX;
+          const startWidth = th.getBoundingClientRect().width;
+          let resizing = true;
+
+          const onMove = (ev) => {
+            if (!resizing) return;
+            const newWidth = Math.max(48, Math.round(startWidth + ev.pageX - startX));
+            th.style.width = newWidth + 'px';
+            th.style.minWidth = newWidth + 'px';
+            th.style.maxWidth = newWidth + 'px';
+            syncTableWidth();
+          };
+
+          const onUp = () => {
+            resizing = false;
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+            document.body.classList.remove('col-resizing');
+          };
+
+          document.body.style.cursor = 'col-resize';
+          document.body.style.userSelect = 'none';
+          document.body.classList.add('col-resizing');
+          document.addEventListener('mousemove', onMove);
+          document.addEventListener('mouseup', onUp);
+        });
+
+        // 리사이즈 핸들 클릭이 행 이동으로 전파되지 않도록
+        resizer.addEventListener('click', (e) => e.stopPropagation());
       });
-    });
+
+      syncTableWidth();
+    })();
 
     const myRequestsCheckbox = document.getElementById('my-requests-only');
     if (myRequestsCheckbox) {
@@ -114,5 +228,54 @@
         countBadge.textContent = visibleCount + '건';
       });
     }
+
+    (function () {
+      const toast = document.getElementById('sample-copy-toast');
+      const searchInput = document.getElementById('q');
+      let toastTimer = null;
+
+      const showToast = (message) => {
+        if (!toast) return;
+        toast.textContent = message;
+        toast.hidden = false;
+        toast.classList.add('is-visible');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toast.classList.remove('is-visible');
+          toast.hidden = true;
+        }, 1600);
+      };
+
+      const copyText = async (text) => {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+          return;
+        }
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      };
+
+      document.querySelectorAll('.sample-query-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const text = btn.dataset.query || btn.textContent.trim();
+          try {
+            await copyText(text);
+            if (searchInput) searchInput.value = text;
+            btn.classList.add('is-copied');
+            setTimeout(() => btn.classList.remove('is-copied'), 900);
+            showToast('클립보드에 복사되었습니다');
+          } catch (err) {
+            showToast('복사에 실패했습니다');
+          }
+        });
+      });
+    })();
   </script>
 {% endblock %}

@@ -24,6 +24,7 @@ from sr_service import (
     get_service_request,
     list_assignable_users,
     list_service_requests,
+    search_service_requests_by_text,
     validate_process_form,
     validate_sr_form,
 )
@@ -155,15 +156,39 @@ def list_page(request: Request, db: Session = Depends(get_db)):
     user = login_required(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    requests = list_service_requests(db)
+
+    query = (request.query_params.get("q") or "").strip()
+    similarity_scores: dict[int, float] = {}
+    detected_filters: dict = {}
+    if query:
+        scored, detected_filters = search_service_requests_by_text(db, query, limit=20)
+        requests = [sr for _, sr, _ in scored]
+        similarity_scores = {sr.id: score for score, sr, _ in scored}
+    else:
+        requests = list_service_requests(db)
+
     return templates.TemplateResponse(
         "list.html",
         {
             **_base_context(request, user, "list"),
             "registered": request.query_params.get("registered") == "1",
             "requests": requests,
+            "search_query": query,
+            "similarity_scores": similarity_scores,
+            "detected_filters": detected_filters,
         },
     )
+
+
+@app.get("/detail", response_class=HTMLResponse)
+def detail_index(request: Request, db: Session = Depends(get_db)):
+    user = login_required(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    requests = list_service_requests(db)
+    if not requests:
+        return RedirectResponse(url="/list", status_code=303)
+    return RedirectResponse(url=f"/detail/{requests[0].id}", status_code=303)
 
 
 @app.get("/detail/{sr_id}", response_class=HTMLResponse)
@@ -251,6 +276,29 @@ def my_sr_page(request: Request, db: Session = Depends(get_db)):
     )
 
 
+@app.get("/process", response_class=HTMLResponse)
+def process_index(request: Request, db: Session = Depends(get_db)):
+    user = login_required(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    if user.role == "requester":
+        return RedirectResponse(url="/list", status_code=303)
+
+    schedule = get_my_schedule(db, user.id)
+    suggestable = {"데이터보정", "시스템개발"}
+    open_suggestable = [sr for sr in schedule["open"] if sr.request_type in suggestable]
+    target = (
+        open_suggestable[0]
+        if open_suggestable
+        else (schedule["open"][0] if schedule["open"] else (
+            schedule["completed"][0] if schedule["completed"] else None
+        ))
+    )
+    if not target:
+        return RedirectResponse(url="/my-sr", status_code=303)
+    return RedirectResponse(url=f"/process/{target.id}", status_code=303)
+
+
 @app.get("/process/{sr_id}", response_class=HTMLResponse)
 def process_page(sr_id: int, request: Request, db: Session = Depends(get_db)):
     user = login_required(request, db)
@@ -274,7 +322,7 @@ def process_page(sr_id: int, request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(
         "process.html",
         {
-            **_base_context(request, user, "my_sr"),
+            **_base_context(request, user, "process"),
             "sr": sr,
             "form": {},
             "errors": {},
@@ -312,7 +360,7 @@ def process_submit(
         return templates.TemplateResponse(
             "process.html",
             {
-                **_base_context(request, user, "my_sr"),
+                **_base_context(request, user, "process"),
                 "sr": sr,
                 "form": form,
                 "errors": errors,

@@ -51,6 +51,8 @@
         {% endif %}
       {% endif %}
     </div>
+    {% else %}
+    <p class="page-desc">유사도 검색(처리방식 제안/예상 처리공수)은 <strong>데이터보정</strong>·<strong>시스템개발</strong> 유형에서만 제공됩니다.</p>
     {% endif %}
 
     <form class="sr-form" id="sr-process-form" action="/process/{{ sr.id }}" method="post" novalidate>
