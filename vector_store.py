@@ -14,8 +14,12 @@ from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
 
 BASE_DIR = Path(__file__).resolve().parent
-COLLECTION_NAME = "service_requests"
-EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+# 모델마다 벡터 크기와 점수 범위가 다르므로 모델을 바꾸면 컬렉션 이름도 바꾼다.
+COLLECTION_NAME = "service_requests_e5_large"
+EMBEDDING_MODEL = "intfloat/multilingual-e5-large"
+# 기본 위치인 임시 폴더는 정리되면 약 2.2GB를 다시 내려받아야 한다.
+MODEL_CACHE_DIR = os.getenv("FASTEMBED_CACHE_PATH") or str(Path.home() / ".cache" / "fastembed")
+EMBED_BATCH_SIZE = 4  # 메모리 사용량을 줄이기 위한 값
 QDRANT_URL = os.getenv("QDRANT_URL", "http://127.0.0.1:6333")
 DOCUMENT_VECTOR = "document"
 
@@ -29,7 +33,7 @@ STATUS_LABELS = {
 
 @lru_cache(maxsize=1)
 def get_embedder() -> TextEmbedding:
-    return TextEmbedding(model_name=EMBEDDING_MODEL)
+    return TextEmbedding(model_name=EMBEDDING_MODEL, cache_dir=MODEL_CACHE_DIR)
 
 
 @lru_cache(maxsize=1)
@@ -42,19 +46,24 @@ def embedding_dim() -> int:
     return len(vectors[0])
 
 
+def _has_document_vector() -> bool:
+    info = get_qdrant().get_collection(COLLECTION_NAME)
+    vectors = info.config.params.vectors
+    return isinstance(vectors, dict) and DOCUMENT_VECTOR in vectors
+
+
 def ensure_collection(recreate: bool = False) -> None:
+    """컬렉션이 없으면 만든다. 기존 컬렉션은 recreate=True일 때만 지운다."""
     client = get_qdrant()
     exists = client.collection_exists(COLLECTION_NAME)
     if exists and recreate:
         client.delete_collection(COLLECTION_NAME)
         exists = False
-    if exists:
-        # 기존 title/description 분리 컬렉션이면 document 구조로 재생성
-        info = client.get_collection(COLLECTION_NAME)
-        vectors = info.config.params.vectors
-        if not isinstance(vectors, dict) or DOCUMENT_VECTOR not in vectors:
-            client.delete_collection(COLLECTION_NAME)
-            exists = False
+    if exists and not _has_document_vector():
+        raise RuntimeError(
+            "벡터 컬렉션이 예전 구조입니다. "
+            "python scripts/sync_vectors.py --recreate 로 다시 만들어 주세요."
+        )
     if not exists:
         dim = embedding_dim()
         client.create_collection(
@@ -67,10 +76,12 @@ def ensure_collection(recreate: bool = False) -> None:
         )
 
 
-def embed_texts(texts: list[str]) -> list[list[float]]:
+def embed_texts(texts: list[str], prefix: str) -> list[list[float]]:
+    """e5 모델은 문서에 "passage: ", 검색어에 "query: "를 붙여야 한다."""
     # 빈 문자열은 임베딩 품질이 떨어지므로 placeholder 사용
     normalized = [t.strip() if t and t.strip() else "(내용 없음)" for t in texts]
-    return [vec.tolist() for vec in get_embedder().embed(normalized)]
+    prefixed = [prefix + t for t in normalized]
+    return [vec.tolist() for vec in get_embedder().embed(prefixed, batch_size=EMBED_BATCH_SIZE)]
 
 
 def _fmt_date(value) -> str:
@@ -135,7 +146,7 @@ def upsert_service_requests(rows: list[dict]) -> int:
         return 0
     ensure_collection()
     documents = [build_document_text(r) for r in rows]
-    document_vectors = embed_texts(documents)
+    document_vectors = embed_texts(documents, "passage: ")
     points = [
         qmodels.PointStruct(
             id=int(row["id"]),
@@ -212,7 +223,7 @@ def search_similar_srs(
     if not query:
         return []
 
-    query_vector = embed_texts([query])[0]
+    query_vector = embed_texts([query], "query: ")[0]
     query_filter = _build_filter(
         request_type=request_type,
         status=status,

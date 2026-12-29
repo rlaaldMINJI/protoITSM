@@ -37,16 +37,26 @@ STATUS_ALIASES = {
     "completed": "completed",
 }
 
-# 필드 조건만 남을 때 키워드에서 제거할 잔여 표현
-_FILLER_RE = re.compile(
-    r"(우선\s*순위|요청\s*유형|요청\s*부서|희망\s*완료일|처리\s*공수|"
-    r"등록일|수정일|담당자|요청자|상태|유형|부서|번호|아이디|"
-    r"데이터|건수?|목록|결과|내용|"
-    r"조회(?:해)?(?:줘|주세요)?|검색(?:해)?(?:줘|주세요)?|"
-    r"보여(?:줘|주세요)|찾아(?:줘|주세요)|알려(?:줘|주세요)|"
-    r"만|인|된|있는|으로|로|을|를|이|가|은|는|의|에서|대한|관련|"
-    r"해주세요|해줘|줘|좀|요|\s+)",
+# 검색어 정리는 단어 단위로 한다. 글자 단위로 지우면 "로그인"의 "로"·"인"까지 사라진다.
+_PARTICLES = r"(?:들|만|인|을|를|이|가|은|는|의|에서|으로|로)*"
+# 항상 지우는 요청 표현
+_COMMAND_RE = re.compile(
+    r"(?:조회|검색|추천)?(?:해|하여)?(?:줘|주세요|줘요|주십시오)|"
+    r"(?:보여|찾아|알려)(?:줘|주세요|줘요)?|"
+    r"좀|요|관련|관련된|대한|있는|된|중인|"
+    + _PARTICLES,
     re.IGNORECASE,
+)
+# 이 단어들만 남으면 검색어가 없는 것으로 보는 일반 명사
+_GENERIC_RE = re.compile(
+    r"(?:우선순위|우선|순위|요청유형|요청부서|희망완료일|처리공수|등록일|수정일|담당자|요청자|"
+    r"상태|유형|부서|번호|아이디|데이터|건|건수|것|목록|결과|내용|전체|모두|요청|요청건|SR|조회|검색)"
+    + _PARTICLES,
+    re.IGNORECASE,
+)
+
+_NOT_COMPLETED_RE = re.compile(
+    r"미\s?완료(?:된|인)?|완료\s*(?:되지|하지)\s*않은|완료\s*안\s*된|안\s*끝난"
 )
 
 
@@ -55,6 +65,7 @@ class ParsedSearchQuery(BaseModel):
     request_type: str | None = None
     priority: str | None = None
     status: str | None = None
+    status_not: str | None = None
     department: str | None = None
     requester_name: str | None = None
     assignee_name: str | None = None
@@ -76,6 +87,7 @@ def _empty_result(query: str = "") -> dict:
         "request_type": None,
         "priority": None,
         "status": None,
+        "status_not": None,
         "department": None,
         "requester_name": None,
         "assignee_name": None,
@@ -97,6 +109,7 @@ def has_structured_filters(filters: dict) -> bool:
             "request_type",
             "priority",
             "status",
+            "status_not",
             "department",
             "requester_name",
             "assignee_name",
@@ -111,9 +124,26 @@ def has_structured_filters(filters: dict) -> bool:
 
 
 def _normalize_keywords(text: str) -> str:
-    cleaned = _FILLER_RE.sub(" ", text or "")
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,./:?!~-")
-    return cleaned
+    words = [w.strip(",./:?!~-") for w in (text or "").split()]
+    words = [w for w in words if w and not _COMMAND_RE.fullmatch(w)]
+    if all(_GENERIC_RE.fullmatch(w) for w in words):
+        return ""
+    return " ".join(words)
+
+
+def _status_pattern(label: str) -> str:
+    """상태 이름이 조건으로 쓰인 경우만 찾는 패턴."""
+    name = re.escape(label)
+    if label != "등록":
+        # "희망완료일"처럼 다른 단어의 일부인 경우는 제외
+        return rf"(?<![가-힣]){name}(?!일)(?:된|인)?"
+    # "중복 등록 데이터 정리", "등록 화면 개선"의 "등록"은 상태가 아니라 검색어다
+    return (
+        rf"상태\s*(?:[은는이가]|:)?\s*{name}(?:된|인)?"
+        rf"|(?<![가-힣]){name}(?:된|인)(?![가-힣])"
+        rf"|(?<![가-힣]){name}\s*(?:상태|건)(?:인|만|들)*(?![가-힣])"
+        rf"|^\s*{name}\s*$"
+    )
 
 
 def parse_search_query_rules(query: str, today: date | None = None) -> dict:
@@ -165,14 +195,17 @@ def parse_search_query_rules(query: str, today: date | None = None) -> dict:
             break
 
     # 상태
-    for label, code in sorted(STATUS_ALIASES.items(), key=lambda x: -len(x[0])):
-        if label in remaining and label not in REQUEST_TYPES and label not in PRIORITIES:
-            # "완료"만으로 우선순위와 안 겹침
-            if label in PRIORITIES:
-                continue
-            result["status"] = code
-            remaining = remaining.replace(label, " ", 1)
-            break
+    not_completed = _NOT_COMPLETED_RE.search(remaining)
+    if not_completed:
+        result["status_not"] = "completed"
+        remaining = remaining[: not_completed.start()] + " " + remaining[not_completed.end() :]
+    else:
+        for label, code in sorted(STATUS_ALIASES.items(), key=lambda x: -len(x[0])):
+            m = re.search(_status_pattern(label), remaining)
+            if m:
+                result["status"] = code
+                remaining = remaining[: m.start()] + " " + remaining[m.end() :]
+                break
 
     # 부서 (...팀)
     dept = re.search(r"([가-힣A-Za-z0-9]+팀)", remaining)
@@ -181,11 +214,11 @@ def parse_search_query_rules(query: str, today: date | None = None) -> dict:
         remaining = remaining[: dept.start()] + remaining[dept.end() :]
 
     # 담당자 / 요청자
-    assignee = re.search(r"담당자\s*(?:[은는이가]|:)?\s*([가-힣]{2,4})", remaining)
+    assignee = re.search(r"담당자(?!별|에게|한테|들|와)\s*(?:[은는이가]|:)?\s*([가-힣]{2,4})", remaining)
     if assignee:
         result["assignee_name"] = assignee.group(1)
         remaining = remaining[: assignee.start()] + remaining[assignee.end() :]
-    requester = re.search(r"요청자\s*(?:[은는이가]|:)?\s*([가-힣]{2,4})", remaining)
+    requester = re.search(r"요청자(?!별|에게|한테|들|와)\s*(?:[은는이가]|:)?\s*([가-힣]{2,4})", remaining)
     if requester:
         result["requester_name"] = requester.group(1)
         remaining = remaining[: requester.start()] + remaining[requester.end() :]
@@ -230,6 +263,10 @@ def _sanitize_parsed(result: dict, original_query: str) -> dict:
     if result.get("priority") not in PRIORITIES:
         result["priority"] = None
     if result.get("status") not in STATUSES:
+        result["status"] = None
+    if result.get("status_not") not in STATUSES:
+        result["status_not"] = None
+    if result["status_not"]:
         result["status"] = None
     if result.get("sr_id") is not None:
         try:
@@ -306,6 +343,7 @@ def parse_search_query(query: str, today: date | None = None) -> dict:
                 "'우선순위 긴급인 데이터만' → priority=긴급. 없으면 null.\n"
                 f"- status: {STATUSES} 중 하나 "
                 "(등록=registered, 담당자지정=assigned, 처리중=in_progress, 완료=completed). 없으면 null.\n"
+                "- status_not: 제외할 상태. '미완료'·'완료되지 않은' → status_not=completed, status=null. 없으면 null.\n"
                 "- department: 부서명(예: 영업1팀). 부분 문자열 허용. 없으면 null.\n"
                 "- requester_name / assignee_name: 사람 이름. 없으면 null.\n"
                 "- date_from/date_to: 등록일(created_at) 기간 YYYY-MM-DD. "

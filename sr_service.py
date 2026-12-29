@@ -1,3 +1,4 @@
+import logging
 import math
 from datetime import date, timedelta
 from difflib import SequenceMatcher
@@ -5,6 +6,8 @@ from difflib import SequenceMatcher
 from sqlalchemy.orm import Session, joinedload
 
 from models import RequestLog, ServiceRequest, User
+
+logger = logging.getLogger(__name__)
 
 FIELD_LABELS = {
     "title": "제목",
@@ -38,8 +41,8 @@ def _sync_sr_vector(sr: ServiceRequest) -> None:
         from vector_store import service_request_to_row, upsert_service_requests
 
         upsert_service_requests([service_request_to_row(sr)])
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("SR %s 벡터 동기화 실패: %s", sr.id, exc)
 
 
 def create_service_request(db: Session, form: dict[str, str], requester: User) -> ServiceRequest:
@@ -94,6 +97,10 @@ def _matches_structured_filters(sr: ServiceRequest, filters: dict) -> bool:
 
     status = filters.get("status")
     if status and sr.status != status:
+        return False
+
+    status_not = filters.get("status_not")
+    if status_not and sr.status == status_not:
         return False
 
     department = filters.get("department")
@@ -163,6 +170,8 @@ def _filter_only_results(
         q = q.filter(ServiceRequest.request_type == filters["request_type"])
     if filters.get("status"):
         q = q.filter(ServiceRequest.status == filters["status"])
+    if filters.get("status_not"):
+        q = q.filter(ServiceRequest.status != filters["status_not"])
     if filters.get("department"):
         q = q.filter(ServiceRequest.department.contains(filters["department"]))
     if filters.get("date_from"):
@@ -196,101 +205,107 @@ def _filter_only_results(
     return scored
 
 
+def _vector_scores(semantic_query: str, limit: int) -> dict[int, float] | None:
+    """SR id별 벡터 유사도. 벡터 검색을 쓸 수 없으면 None.
+
+    필드 조건은 DB 값으로 거르므로 여기서는 걸지 않는다. 벡터 저장소의 사본이
+    오래됐을 때 조건에 맞는 SR이 빠지는 것을 막기 위해서다.
+    """
+    try:
+        from vector_store import search_similar_srs
+
+        hits = search_similar_srs(semantic_query, status=None, limit=limit)
+    except Exception as exc:
+        logger.warning("벡터 검색을 쓸 수 없어 제목·상세 유사도만 사용: %s", exc)
+        return None
+    if not hits:
+        logger.warning("벡터 컬렉션이 비어 있음. scripts/sync_vectors.py 실행 필요")
+        return None
+    from search_rank import normalize_vector_score
+
+    return {int(hit["sr_id"]): normalize_vector_score(hit["score"]) for hit in hits}
+
+
+def _rank_by_hybrid(
+    requests: list[ServiceRequest],
+    semantic_query: str,
+    filters: dict,
+    vector_scores: dict[int, float],
+    limit: int,
+    min_score: float,
+) -> list[tuple[float, ServiceRequest, dict]]:
+    """필드 조건을 통과한 SR을 하이브리드 유사도로 정렬한다."""
+    from search_rank import VECTOR_ONLY_LIMIT, hybrid_similarity, token_weights
+
+    weights = token_weights(
+        semantic_query, (f"{sr.title or ''} {sr.description or ''}" for sr in requests)
+    )
+
+    scored: list[tuple[float, ServiceRequest, dict]] = []
+    for sr in requests:
+        if not _matches_structured_filters(sr, filters):
+            continue
+        detail = hybrid_similarity(
+            semantic_query,
+            title=sr.title or "",
+            description=sr.description or "",
+            vector_score=vector_scores.get(sr.id),
+            weights=weights,
+        )
+        if not detail["relevant"] or detail["score"] < min_score:
+            continue
+        scored.append((detail["score"], sr, detail))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    vector_only = [item for item in scored if not item[2]["lexical_match"]]
+    dropped = {sr.id for _, sr, _ in vector_only[VECTOR_ONLY_LIMIT:]}
+    return [item for item in scored if item[1].id not in dropped][:limit]
+
+
 def search_service_requests_by_text(
     db: Session, query: str, limit: int = 20, min_score: float = 0.01
-) -> tuple[list[tuple[float, ServiceRequest, dict]], dict]:
+) -> tuple[list[tuple[float, ServiceRequest, dict]], dict, dict]:
     """조회 화면용 검색.
 
     자연어 → 필드 조건 + 잔여 키워드로 분석한 뒤,
     - 조건만 있으면 DB 필터 조회
-    - 키워드가 있으면 Qdrant 문서 유사도 검색 후 필드 조건으로 재필터
+    - 키워드가 있으면 제목 50% · 상세 20% · 벡터 30%로 재정렬
+
+    (결과, 감지된 조건, 검색 정보)를 돌려준다. 검색 정보:
+    - mode: "similarity" 유사도순 | "filter" 조건만 조회
+            | "filter_fallback" 비슷한 SR이 없어 조건만으로 조회
+    - vector_used: 벡터 점수를 반영했는지 여부
     """
     query = (query or "").strip()
     if not query:
-        return [], {}
+        return [], {}, {"mode": "filter", "vector_used": False}
+
+    from query_understanding import _empty_result, has_structured_filters, parse_search_query
 
     try:
-        from query_understanding import has_structured_filters, parse_search_query
-
         filters = parse_search_query(query)
-    except Exception:
-        from query_understanding import has_structured_filters
-
-        filters = {
-            "sr_id": None,
-            "request_type": None,
-            "priority": None,
-            "status": None,
-            "department": None,
-            "requester_name": None,
-            "assignee_name": None,
-            "date_from": None,
-            "date_to": None,
-            "hoped_date_from": None,
-            "hoped_date_to": None,
-            "processing_effort_min": None,
-            "processing_effort_max": None,
-            "keywords": query,
-        }
+    except Exception as exc:
+        logger.warning("검색어 해석 실패, 원문으로 검색: %s", exc)
+        filters = _empty_result(query)
 
     keywords = (filters.get("keywords") or "").strip()
     structured = has_structured_filters(filters)
 
     # ID 지정 또는 필드 조건만 있는 질의 → DB 정확 필터
     if structured and not keywords:
-        return _filter_only_results(db, filters, limit), filters
+        info = {"mode": "filter", "vector_used": False}
+        return _filter_only_results(db, filters, limit), filters, info
 
     semantic_query = keywords or query
-
-    try:
-        from vector_store import search_similar_srs
-
-        hits = search_similar_srs(
-            semantic_query,
-            request_type=filters.get("request_type"),
-            status=filters.get("status"),
-            exclude_id=None,
-            limit=max(limit * 3, 60),
-        )
-        scored: list[tuple[float, ServiceRequest, dict]] = []
-        for hit in hits:
-            if hit["score"] < min_score:
-                continue
-            cand = (
-                db.query(ServiceRequest)
-                .options(
-                    joinedload(ServiceRequest.requester),
-                    joinedload(ServiceRequest.assignee),
-                )
-                .filter(ServiceRequest.id == hit["sr_id"])
-                .first()
-            )
-            if cand and _matches_structured_filters(cand, filters):
-                scored.append((hit["score"], cand, {}))
-            if len(scored) >= limit:
-                break
-
-        # 벡터 결과가 비었는데 구조 조건이 있으면 DB 필터로 폴백
-        if not scored and structured:
-            return _filter_only_results(db, filters, limit), filters
-        return scored, filters
-    except Exception:
-        from vector_store import build_document_text, service_request_to_row
-
-        candidates = list_service_requests(db)
-        scored = []
-        for c in candidates:
-            if not _matches_structured_filters(c, filters):
-                continue
-            if structured and not keywords:
-                scored.append((1.0, c, {}))
-                continue
-            document = build_document_text(service_request_to_row(c))
-            score = SequenceMatcher(None, semantic_query, document).ratio()
-            if score >= min_score:
-                scored.append((score, c, {}))
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return scored[:limit], filters
+    requests = list_service_requests(db)
+    vector_scores = _vector_scores(semantic_query, limit=max(1, len(requests)))
+    info = {"mode": "similarity", "vector_used": vector_scores is not None}
+    scored = _rank_by_hybrid(
+        requests, semantic_query, filters, vector_scores or {}, limit, min_score
+    )
+    if not scored and structured:
+        info["mode"] = "filter_fallback"
+        return _filter_only_results(db, filters, limit), filters, info
+    return scored, filters, info
 
 
 def get_service_request(db: Session, sr_id: int) -> ServiceRequest | None:

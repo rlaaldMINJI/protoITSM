@@ -3,6 +3,7 @@
 {% block title %}SR 조회{% endblock %}
 
 {% block content %}
+  {% set show_score = search_query and search_info.mode == 'similarity' %}
   <div class="list-header">
     <div>
       <h1 class="page-title">SR 조회</h1>
@@ -35,18 +36,24 @@
     {% set status_labels = {'registered': '등록', 'assigned': '담당자지정', 'in_progress': '처리중', 'completed': '완료'} %}
     <p class="vector-search-hint">
       "{{ search_query }}" 기준 —
-      {% if detected_filters and not (detected_filters.keywords or '')|trim and (detected_filters.sr_id or detected_filters.request_type or detected_filters.priority or detected_filters.status or detected_filters.department or detected_filters.requester_name or detected_filters.assignee_name or detected_filters.date_from or detected_filters.date_to or detected_filters.hoped_date_from or detected_filters.hoped_date_to or detected_filters.processing_effort_min is not none) %}
+      {% if search_info.mode == 'filter' %}
       필드 조건으로 조회했습니다.
+      {% elif search_info.mode == 'filter_fallback' %}
+      "{{ detected_filters.keywords }}"와 비슷한 SR이 없어 나머지 조건에 맞는 SR을 보여 드립니다.
+      {% elif search_info.vector_used %}
+      유사도 높은 순입니다. (제목 50% · 상세 20% · 의미 30%)
       {% else %}
-      필드 조건 + 문서 유사도 검색 결과입니다. (1% 이상)
+      유사도 높은 순입니다. (제목 약 70% · 상세 약 30%)
+      <br><span class="search-notice">의미(벡터) 검색에 연결되지 않아 단어 유사도만 반영했습니다.</span>
       {% endif %}
-      {% if detected_filters and (detected_filters.sr_id or detected_filters.request_type or detected_filters.priority or detected_filters.status or detected_filters.department or detected_filters.requester_name or detected_filters.assignee_name or detected_filters.date_from or detected_filters.date_to or detected_filters.hoped_date_from or detected_filters.hoped_date_to or detected_filters.processing_effort_min is not none or detected_filters.keywords) %}
+      {% if detected_filters and (detected_filters.sr_id or detected_filters.request_type or detected_filters.priority or detected_filters.status or detected_filters.status_not or detected_filters.department or detected_filters.requester_name or detected_filters.assignee_name or detected_filters.date_from or detected_filters.date_to or detected_filters.hoped_date_from or detected_filters.hoped_date_to or detected_filters.processing_effort_min is not none or detected_filters.keywords) %}
       <br>
       감지된 조건:
       {% if detected_filters.sr_id %}<span class="filter-chip">ID {{ detected_filters.sr_id }}</span>{% endif %}
       {% if detected_filters.request_type %}<span class="filter-chip">유형 {{ detected_filters.request_type }}</span>{% endif %}
       {% if detected_filters.priority %}<span class="filter-chip">우선순위 {{ detected_filters.priority }}</span>{% endif %}
       {% if detected_filters.status %}<span class="filter-chip">상태 {{ status_labels.get(detected_filters.status, detected_filters.status) }}</span>{% endif %}
+      {% if detected_filters.status_not %}<span class="filter-chip">상태 {{ status_labels.get(detected_filters.status_not, detected_filters.status_not) }} 제외</span>{% endif %}
       {% if detected_filters.department %}<span class="filter-chip">부서 {{ detected_filters.department }}</span>{% endif %}
       {% if detected_filters.requester_name %}<span class="filter-chip">요청자 {{ detected_filters.requester_name }}</span>{% endif %}
       {% if detected_filters.assignee_name %}<span class="filter-chip">담당자 {{ detected_filters.assignee_name }}</span>{% endif %}
@@ -72,8 +79,8 @@
       <table class="sr-table" id="sr-table">
         <thead>
           <tr>
-            {% if search_query %}
-            <th class="col-resizable" style="width:64px">유사도%<div class="col-resizer"></div></th>
+            {% if show_score %}
+            <th class="col-resizable" style="width:84px">유사도<div class="col-resizer"></div></th>
             {% endif %}
             <th class="col-resizable" style="width:56px">ID<div class="col-resizer"></div></th>
             <th class="col-resizable" style="width:280px">제목<div class="col-resizer"></div></th>
@@ -95,9 +102,12 @@
           {% set requester_text = sr.requester_id ~ (' · ' ~ sr.requester.name if sr.requester else '') %}
           {% set assignee_text = (sr.assignee_id ~ (' · ' ~ sr.assignee.name if sr.assignee else '')) if sr.assignee_id else '-' %}
           <tr class="row-clickable" data-requester-id="{{ sr.requester_id }}" onclick="location.href='/detail/{{ sr.id }}'">
-            {% if search_query %}
-            <td title="유사도 {{ '%.1f'|format((similarity_scores.get(sr.id, 0) * 100)) }}%">
-              <span class="cell-text score-text">{{ '%.0f'|format((similarity_scores.get(sr.id, 0) * 100)) }}%</span>
+            {% if show_score %}
+            {% set pct = [similarity_scores.get(sr.id, 0) * 100, 100]|min %}
+            {% set detail = score_details.get(sr.id, {}) %}
+            <td title="제목 {{ '%.0f'|format(detail.title_score * 100) }}% · 상세 {{ '%.0f'|format(detail.description_score * 100) }}%{% if detail.vector_score is not none %} · 의미 {{ '%.0f'|format(detail.vector_score * 100) }}%{% endif %}">
+              <span class="cell-text score-text">{{ '%.0f'|format(pct) }}%</span>
+              <span class="score-bar" aria-hidden="true"><span style="width:{{ '%.0f'|format(pct) }}%"></span></span>
             </td>
             {% endif %}
             <td title="{{ sr.id }}"><span class="cell-text">{{ sr.id }}</span></td>

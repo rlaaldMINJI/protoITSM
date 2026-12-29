@@ -160,10 +160,13 @@ def list_page(request: Request, db: Session = Depends(get_db)):
     query = (request.query_params.get("q") or "").strip()
     similarity_scores: dict[int, float] = {}
     detected_filters: dict = {}
+    score_details: dict[int, dict] = {}
+    search_info: dict = {}
     if query:
-        scored, detected_filters = search_service_requests_by_text(db, query, limit=20)
+        scored, detected_filters, search_info = search_service_requests_by_text(db, query, limit=20)
         requests = [sr for _, sr, _ in scored]
         similarity_scores = {sr.id: score for score, sr, _ in scored}
+        score_details = {sr.id: detail for _, sr, detail in scored}
     else:
         requests = list_service_requests(db)
 
@@ -176,6 +179,8 @@ def list_page(request: Request, db: Session = Depends(get_db)):
             "search_query": query,
             "similarity_scores": similarity_scores,
             "detected_filters": detected_filters,
+            "score_details": score_details,
+            "search_info": search_info,
         },
     )
 

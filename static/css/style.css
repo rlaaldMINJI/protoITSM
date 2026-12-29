@@ -552,6 +552,25 @@ a.btn {
   color: var(--main);
 }
 
+.score-bar {
+  display: block;
+  height: 4px;
+  margin-top: 0.2rem;
+  border-radius: 999px;
+  background: #e3e8ee;
+  overflow: hidden;
+}
+
+.score-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--main);
+}
+
+.search-notice {
+  color: #9a5b00;
+}
+
 .list-card {
   background: var(--surface);
   border: 1px solid #c8cdd3;
